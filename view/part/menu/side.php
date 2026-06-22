@@ -12,6 +12,7 @@ $module->Items = [...\_::$Front->AdminMenus,
             "Items" => \_::$Front->MainMenus
         )];
 $module->Image = \_::$Front->LogoPath;
+$module->AllowBranding = false;
 $module->AllowHide = false;
 $module->AllowHoverable = true;
 $module->Shortcuts = \_::$Front->Contacts;
