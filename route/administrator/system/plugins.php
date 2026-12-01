@@ -19,16 +19,27 @@ function InstallPackage($package, $version = null, $force = true, $parent = null
 }
 function InstallPackageFromUrl($url, $version = null, $force = true, $parent = null)
 {
-    return InstallPackageFromFile(download(str_replace("{0}", $version ?? "", $url), extensions: [".zip"]), $force, $parent);
+    $filePath = download(
+        str_replace("{0}", $version ?? "", $url),
+        destPath: false,
+        extensions: [".zip"]
+    );
+    return InstallPackageFromFile(filePath: $filePath, force: $force, parent: $parent);
 }
 function InstallPackageFromPath($reference, $version = null, $force = true, $parent = null)
 {
     if (!$force) if (table("Package")->SelectRow("*", "`Reference`=:Reference", [":Reference" => $reference]))
         return true;
-    return InstallPackageFromFile(download($version ?
-        (startsWith($version, "v") ? str_replace(["{0}", "{1}"], [$reference, $version], "https://github.com/{0}/archive/refs/tags/{1}.zip") :
-            str_replace(["{0}", "{1}"], [$reference, $version], "https://packagist.org/downloads/{0}?v={1}")) :
-        str_replace("{0}", $reference, "https://github.com/{0}/archive/refs/tags/v8.0.0.zip"), extensions: [".zip"]), force: $force, parent: $parent);
+
+    $filePath = download(
+        $version ?
+            (startsWith($version, "v") ? str_replace(["{0}", "{1}"], [$reference, $version], "https://github.com/{0}/archive/refs/tags/{1}.zip") :
+                str_replace(["{0}", "{1}"], [$reference, $version], "https://packagist.org/downloads/{0}?v={1}")) :
+            str_replace("{0}", $reference, "https://github.com/{0}/archive/refs/tags/v8.0.0.zip"),
+        destPath: false,
+        extensions: [".zip"]
+    );
+    return InstallPackageFromFile(filePath: $filePath, force: $force, parent: $parent);
 }
 function InstallPackageFromFile($filePath, &$name = null, $force = true, $parent = null, $special = null)
 {
@@ -36,6 +47,19 @@ function InstallPackageFromFile($filePath, &$name = null, $force = true, $parent
     $temp = Storage::CreateUniqueDirectory(\_::$Address->TempDirectory, "unpack", random: true);
     try {
         if (is_string($filePath)) {
+            if (!is_file($filePath) && !Storage::IsFile($filePath)) {
+                Storage::DeleteDirectory($temp);
+                return deliverError("The package path is not a valid file: " . ($filePath ?: "empty"));
+            }
+
+            $zip = new \ZipArchive();
+            if ($zip->open($filePath) !== true) {
+                $zip = null;
+                Storage::DeleteDirectory($temp);
+                return deliverError("The package file is not a valid zip archive: " . basename($filePath));
+            }
+            $zip->close();
+
             if ($exts = Storage::Decompress($filePath, $temp)) {
                 $tempDir = Storage::ParentDirectory(...$exts) ?: $temp;
 
@@ -76,7 +100,7 @@ function InstallPackageFromFile($filePath, &$name = null, $force = true, $parent
                     $pdo = \_::$Back->DataBase->Connection();
                     if ($pdo->exec($schema) === false) {
                         Storage::DeleteDirectory($temp);
-                        return deliverWarning("A problem is occured while working on database '$name'!");
+                        return deliverWarning("A problem is occured while working on database $name!");
                     }
                 }
                 $pkg = table("Package")->SelectRow("Id, Paths", \_::$Back->DataBase->StartWrap . "Name" . \_::$Back->DataBase->StartWrap . "=:Name", [":Name" => $name]);
@@ -106,17 +130,17 @@ function InstallPackageFromFile($filePath, &$name = null, $force = true, $parent
                 return true;
             } else {
                 Storage::DeleteDirectory($temp);
-                return deliverError("A problem is occurred while extracting the package '$name'!");
+                return deliverError("A problem is occurred while extracting the package $name!");
             }
         } elseif ($filePath === false) {
             Storage::DeleteDirectory($temp);
-            return deliverError("A problem is occurred while downloading the package '$name'!");
+            return deliverError("A problem is occurred while downloading the package $name!");
         }
         Storage::DeleteDirectory($temp);
         if ($filePath)
             return deliverError("Could not install the '$filePath'!");
         else
-            return deliverError("Something went wrong on installing '$name'!");
+            return deliverError("Something went wrong on installing $name!");
     } catch (\Exception $ex) {
         Storage::DeleteDirectory($temp);
         return deliverError($ex);
@@ -129,9 +153,23 @@ function InstallerDestination()
 
 $routeHandler = function ($data) {
     $dest = receiveGet("dest");
-    if ($filePath = downloadStream(false))
-        if (InstallPackageFromFile($filePath, $name, special:(in_array(\_::$Address->Name, ["aseq","base"])?"":"--".\_::$Address->Name).($dest?"--$dest":"")))
+    $name = null;
+    $filePath = downloadStream(false);
+
+    if (is_string($filePath)) {
+        if (InstallPackageFromFile(
+            filePath: $filePath,
+            name: $name,
+            special: (in_array(\_::$Address->Name, ["aseq","base"]) ? "" : "--" . \_::$Address->Name) . ($dest ? "--$dest" : "")
+        ))
             return deliverRedirect(Struct::Success("The '$name' package installed successfully!"), delay: 2000);
+        return;
+    }
+
+    if ($filePath === false)
+        return deliverError("A problem is occurred while downloading the package " . ($name ?? "unknown") . "!");
+    if ($filePath !== null)
+        return;
     module("Table");
     $module = new Table(table("Package"));
     $module->IncludeColumns = ["Image", "Title", "Description", "Status", "UpdateTime"];
